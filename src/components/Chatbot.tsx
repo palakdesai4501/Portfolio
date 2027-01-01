@@ -16,6 +16,10 @@ import { useState, useRef, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { MessageCircle, X, Send, Bot, User } from 'lucide-react'
 
+// Limits matching the ones enforced by /api/chat
+const MAX_MESSAGE_CHARS = 1000
+const MAX_HISTORY_MESSAGES = 6
+
 /**
  * Interface defining the structure of a chat message
  */
@@ -104,7 +108,7 @@ const Chatbot = () => {
         },
         body: JSON.stringify({
           message: currentInput,
-          conversationHistory: messages,
+          conversationHistory: messages.slice(-MAX_HISTORY_MESSAGES),
         }),
       })
 
@@ -361,6 +365,7 @@ const Chatbot = () => {
                     onChange={(e) => setInputValue(e.target.value)}
                     onKeyPress={handleKeyPress}
                     placeholder='Ask me about Palak'
+                    maxLength={MAX_MESSAGE_CHARS}
                     className='w-full p-2.5 sm:p-3 rounded-xl items-center border resize-none focus:outline-none focus:ring-2 transition-all text-sm'
                     style={{
                       backgroundColor: 'var(--bg-secondary)',
