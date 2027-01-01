@@ -20,6 +20,43 @@ const RATE_LIMIT = {
   WINDOW_MS: 60 * 60 * 1000, // 1 hour
 }
 
+// Input limits, so oversized requests can't burn through the Gemini quota
+const INPUT_LIMIT = {
+  MAX_BODY_CHARS: 64_000, // Whole request body
+  MAX_MESSAGE_CHARS: 1000, // Keep in sync with MAX_MESSAGE_CHARS in Chatbot.tsx
+  MAX_HISTORY_MESSAGES: 6,
+  MAX_HISTORY_CHARS: 2500, // Per history message, longer ones are cut
+}
+
+interface HistoryMessage {
+  isUser: boolean
+  text: string
+}
+
+function parseJsonObject(body: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(body)
+    return typeof parsed === 'object' && parsed !== null
+      ? (parsed as Record<string, unknown>)
+      : null
+  } catch {
+    return null
+  }
+}
+
+// Keep only the latest well-formed messages, each cut to a safe length
+function sanitizeHistory(history: unknown): HistoryMessage[] {
+  if (!Array.isArray(history)) return []
+
+  return history
+    .slice(-INPUT_LIMIT.MAX_HISTORY_MESSAGES)
+    .filter((msg) => typeof msg?.text === 'string')
+    .map((msg) => ({
+      isUser: msg.isUser === true,
+      text: msg.text.slice(0, INPUT_LIMIT.MAX_HISTORY_CHARS),
+    }))
+}
+
 function getRateLimitKey(request: NextRequest): string {
   const forwarded = request.headers.get('x-forwarded-for')
   const ip = forwarded ? forwarded.split(',')[0] : 'unknown'
@@ -51,7 +88,7 @@ export async function POST(request: NextRequest) {
   try {
     if (!process.env.GEMINI_API_KEY) {
       console.error('Missing API key in environment')
-      return NextResponse.json({ error: 'Gemini API key not configured' }, { status: 500 })
+      return NextResponse.json({ error: 'Chatbot is currently unavailable' }, { status: 500 })
     }
 
     // Check rate limit
@@ -63,14 +100,31 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const { message, conversationHistory } = await request.json()
+    const rawBody = await request.text()
+    if (rawBody.length > INPUT_LIMIT.MAX_BODY_CHARS) {
+      return NextResponse.json({ error: 'Request is too large' }, { status: 413 })
+    }
 
-    if (!message) {
+    const body = parseJsonObject(rawBody)
+    if (!body) {
+      return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
+    }
+
+    const { message, conversationHistory } = body
+
+    if (typeof message !== 'string' || !message.trim()) {
       return NextResponse.json({ error: 'Message is required' }, { status: 400 })
     }
 
+    if (message.length > INPUT_LIMIT.MAX_MESSAGE_CHARS) {
+      return NextResponse.json(
+        { error: `Message is too long (max ${INPUT_LIMIT.MAX_MESSAGE_CHARS} characters)` },
+        { status: 413 }
+      )
+    }
+
     // Limit conversation history to save tokens
-    const limitedHistory = conversationHistory ? conversationHistory.slice(-6) : []
+    const limitedHistory = sanitizeHistory(conversationHistory)
 
     const aiClient = getAIClient()
     if (!aiClient) {
@@ -90,9 +144,9 @@ export async function POST(request: NextRequest) {
 
     // Build conversation context
     let conversationContext = ''
-    if (limitedHistory && limitedHistory.length > 0) {
+    if (limitedHistory.length > 0) {
       conversationContext = '\n\nConversation History:\n'
-      limitedHistory.forEach((msg: { isUser: boolean; text: string }) => {
+      limitedHistory.forEach((msg) => {
         conversationContext += `${msg.isUser ? 'User' : 'Assistant'}: ${msg.text}\n`
       })
     }
@@ -160,20 +214,8 @@ Answer:`
 }
 
 // Add GET method for health checks and pre-warming
+// Public endpoint: never expose configuration details here
 export async function GET() {
-  try {
-    // This keeps the function warm and verifies setup
-    const hasApiKey = !!process.env.GEMINI_API_KEY
-    const aiClient = getAIClient()
-
-    return NextResponse.json({
-      status: 'ready',
-      hasApiKey,
-      aiClientInitialized: !!aiClient,
-      timestamp: new Date().toISOString(),
-    })
-  } catch (error) {
-    console.error('Health check error:', error)
-    return NextResponse.json({ status: 'error', error: String(error) }, { status: 500 })
-  }
+  getAIClient() // Keeps the function warm
+  return NextResponse.json({ status: 'ready' })
 }
